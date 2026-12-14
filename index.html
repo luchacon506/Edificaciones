@@ -403,6 +403,22 @@ footer { margin-top: auto; padding-bottom: calc(10px + env(safe-area-inset-botto
 
 /* ===== VISOR CIUDAD: gestos táctiles ===== */
 #ciudadSvg { touch-action: none; -webkit-user-select: none; }
+
+/* ===== RESPALDO JSON ===== */
+.backup-modal { max-width: 680px; padding: 22px; }
+.backup-modal h2 { font-size: 1.2rem; margin: 0 0 16px; padding-bottom: 10px; border-bottom: 2px solid var(--aya-dorado); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.backup-modal h2 .modal-close { background:transparent; border:0; color:var(--aya-gris-texto); font-size:1.1rem; cursor:pointer; padding:4px 8px; }
+.backup-section { border:1px solid var(--aya-borde); border-radius:8px; padding:14px; margin:12px 0; background:var(--aya-fondo-claro); }
+.backup-section h3 { margin:0 0 8px; color:var(--aya-azul); font-size:.98rem; }
+.backup-section p { margin:5px 0 10px; color:var(--aya-gris-texto); font-size:.84rem; line-height:1.45; }
+.backup-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.backup-status { min-height:20px; margin-top:10px; font-size:.84rem; color:var(--aya-azul); white-space:pre-wrap; }
+.backup-file { display:block; width:100%; box-sizing:border-box; padding:10px; background:var(--aya-blanco); border:1px dashed var(--aya-borde-fuerte); border-radius:6px; color:var(--aya-azul); }
+.backup-mode { display:flex; flex-direction:column; gap:8px; margin:10px 0; font-size:.86rem; color:var(--aya-azul); }
+.backup-mode label { display:flex; align-items:flex-start; gap:8px; }
+.backup-mode input { margin-top:3px; accent-color:var(--aya-azul); }
+.backup-warning { color:var(--aya-peligro) !important; font-weight:600; }
+
 </style>
 </head>
 <body>
@@ -436,6 +452,7 @@ footer { margin-top: auto; padding-bottom: calc(10px + env(safe-area-inset-botto
     <div class="controles-acciones">
         <button class="btn-azul" id="btnNueva" onclick="nuevaSolicitud()">+ Nueva solicitud</button>
         <button class="btn-exportar" id="btnExportar" onclick="abrirExportModal()">📤 Exportar</button>
+        <button class="btn-exportar" id="btnRespaldo" onclick="abrirBackupModal()">🗂️ Respaldo JSON</button>
         <button class="btn-exportar btn-aux" id="btnInstalar" onclick="instalarApp()" title="Instalar acceso directo en el teléfono">📲 Instalar</button>
         <button class="btn-exportar btn-aux" id="btnPantalla" onclick="togglePantallaCompleta()" title="Pantalla completa" aria-label="Pantalla completa">⛶</button>
     </div>
@@ -559,6 +576,40 @@ footer { margin-top: auto; padding-bottom: calc(10px + env(safe-area-inset-botto
             <button class="exp-fmt-btn" onclick="ejecutarExport('doc')">📄 DOC</button>
             <button class="exp-fmt-btn" onclick="ejecutarExport('xls')">📊 XLS</button>
             <button class="exp-fmt-btn" onclick="ejecutarExport('pdf')">🖨 PDF</button>
+        </div>
+    </div>
+</div>
+
+
+<div class="modal-fondo" id="modalBackup" onclick="if(event.target===this)cerrarBackupModal()">
+    <div class="modal backup-modal">
+        <h2>
+            <span>🗂️ Respaldo de datos (JSON)</span>
+            <button type="button" class="modal-close" onclick="cerrarBackupModal()" title="Cerrar">✕</button>
+        </h2>
+        <div class="backup-section">
+            <h3>📥 Exportar respaldo</h3>
+            <p>Descarga todas las solicitudes actualmente cargadas, incluidos sus datos, enlaces, responsables e historial de reprogramaciones. El archivo JSON puede conservarse para restaurarlo posteriormente.</p>
+            <div class="backup-actions">
+                <button type="button" class="exp-fmt-btn" onclick="exportarRespaldoJSON()">⬇️ Descargar respaldo JSON</button>
+            </div>
+        </div>
+        <div class="backup-section">
+            <h3>📤 Importar respaldo</h3>
+            <p>Selecciona un archivo JSON generado por esta aplicación. Antes de aplicar los datos se comprobará su estructura y se mostrará la cantidad de registros detectados.</p>
+            <input class="backup-file" type="file" id="archivoBackup" accept=".json,application/json" onchange="validarArchivoBackup(event)">
+            <div class="backup-mode">
+                <label><input type="radio" name="modoBackup" value="merge" checked> <span><b>Combinar / actualizar:</b> agrega solicitudes nuevas y actualiza las que tengan el mismo ID; conserva las demás que ya están en la nube.</span></label>
+                <label><input type="radio" name="modoBackup" value="replace"> <span><b>Reemplazar todo:</b> elimina los registros actuales de la nube e importa únicamente los del archivo.</span></label>
+            </div>
+            <p class="backup-warning">⚠️ La opción «Reemplazar todo» es destructiva. Descarga un respaldo de los datos actuales antes de utilizarla.</p>
+            <div class="backup-actions">
+                <button type="button" class="exp-fmt-btn" id="btnImportarBackup" onclick="importarRespaldoJSON()" disabled>📤 Importar respaldo</button>
+            </div>
+            <div class="backup-status" id="backupStatus" role="status" aria-live="polite"></div>
+        </div>
+        <div class="exp-actions">
+            <button type="button" class="btn-gris" onclick="cerrarBackupModal()">Cerrar</button>
         </div>
     </div>
 </div>
@@ -715,6 +766,161 @@ function toggleLegend() {
     const isOpen = content.classList.toggle('open');
     chevron.classList.toggle('open', isOpen);
     btn.classList.toggle('open', isOpen);
+}
+
+
+/* =========================================================================
+   RESPALDO / RESTAURACIÓN JSON
+   ========================================================================= */
+let backupImportado = null;
+
+function abrirBackupModal() {
+    backupImportado = null;
+    const input = document.getElementById("archivoBackup");
+    if (input) input.value = "";
+    document.getElementById("btnImportarBackup").disabled = true;
+    document.getElementById("backupStatus").textContent = "";
+    document.getElementById("modalBackup").classList.add("activo");
+}
+function cerrarBackupModal() {
+    document.getElementById("modalBackup").classList.remove("activo");
+}
+function crearContenidoRespaldo() {
+    return {
+        aplicacion: "Edificaciones - UEN Programación y Control",
+        formato: "aya-edificaciones-backup",
+        version: 1,
+        fechaExportacion: new Date().toISOString(),
+        cantidad: solicitudes.length,
+        solicitudes: solicitudes.map(s => JSON.parse(JSON.stringify(s)))
+    };
+}
+function exportarRespaldoJSON() {
+    const respaldo = crearContenidoRespaldo();
+    const contenido = JSON.stringify(respaldo, null, 2);
+    const blob = new Blob([contenido], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const fecha = new Date().toISOString().slice(0,10);
+    a.href = url;
+    a.download = "respaldo_edificaciones_" + fecha + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    document.getElementById("backupStatus").textContent =
+        "Respaldo generado correctamente: " + solicitudes.length + " solicitud(es).";
+}
+function validarArchivoBackup(event) {
+    backupImportado = null;
+    const btn = document.getElementById("btnImportarBackup");
+    const status = document.getElementById("backupStatus");
+    btn.disabled = true;
+    status.textContent = "";
+    const archivo = event.target.files && event.target.files[0];
+    if (!archivo) return;
+    if (archivo.size > 25 * 1024 * 1024) {
+        status.textContent = "El archivo supera el límite de 25 MB.";
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+        try {
+            const parsed = JSON.parse(String(reader.result || ""));
+            const lista = Array.isArray(parsed) ? parsed : parsed && parsed.solicitudes;
+            if (!Array.isArray(lista)) throw new Error("El JSON no contiene una lista válida de solicitudes.");
+            if (!lista.length) throw new Error("El respaldo no contiene solicitudes.");
+            const ids = new Set();
+            const normalizadas = lista.map((s, i) => {
+                if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("El registro " + (i+1) + " no es válido.");
+                if (s.id === undefined || s.id === null || String(s.id).trim() === "") throw new Error("El registro " + (i+1) + " no tiene un ID.");
+                const id = String(s.id);
+                if (ids.has(id)) throw new Error("El respaldo contiene IDs duplicados: " + id);
+                ids.add(id);
+                return {
+                    id: s.id,
+                    cliente: String(s.cliente || ""),
+                    titulo: String(s.titulo || ""),
+                    fechaSolicitud: s.fechaSolicitud || "",
+                    descripcion: String(s.descripcion || ""),
+                    fechaEstimada: s.fechaEstimada || "",
+                    avance: Math.max(0, Math.min(100, Number(s.avance) || 0)),
+                    responsables: Array.isArray(s.responsables) ? s.responsables : [],
+                    entregables: String(s.entregables || ""),
+                    enlaces: Array.isArray(s.enlaces) ? s.enlaces : (s.enlace ? String(s.enlace).split("\\n").filter(Boolean) : []),
+                    fechaReal: s.fechaReal || "",
+                    completada: !!s.completada,
+                    medioSolicitud: String(s.medioSolicitud || ""),
+                    oficioConsecutivo: String(s.oficioConsecutivo || ""),
+                    requiereOficioEntrega: !!s.requiereOficioEntrega,
+                    oficioEntrega: String(s.oficioEntrega || ""),
+                    urgente: !!s.urgente,
+                    reprogramada: !!s.reprogramada,
+                    fechaReprogramada: s.fechaReprogramada || "",
+                    fechaAvance: s.fechaAvance || "",
+                    historialReprog: Array.isArray(s.historialReprog) ? s.historialReprog : []
+                };
+            });
+            backupImportado = normalizadas;
+            btn.disabled = false;
+            const fecha = parsed.fechaExportacion ? new Date(parsed.fechaExportacion).toLocaleString("es-CR") : "no indicada";
+            status.textContent = "Archivo válido. " + normalizadas.length + " solicitud(es) listas para importar. Fecha del respaldo: " + fecha + ".";
+        } catch (err) {
+            status.textContent = "No se pudo validar el respaldo: " + (err.message || err);
+        }
+    };
+    reader.onerror = () => { status.textContent = "No fue posible leer el archivo seleccionado."; };
+    reader.readAsText(archivo, "UTF-8");
+}
+async function importarRespaldoJSON() {
+    if (!backupImportado || !backupImportado.length) {
+        alert("Primero selecciona un archivo JSON válido.");
+        return;
+    }
+    if (!supabaseClient) {
+        alert("No hay conexión con Supabase. No se puede importar el respaldo.");
+        return;
+    }
+    const modo = document.querySelector('input[name="modoBackup"]:checked')?.value || "merge";
+    const total = backupImportado.length;
+    const pregunta = modo === "replace"
+        ? "Vas a ELIMINAR " + solicitudes.length + " registro(s) actuales de la nube y sustituirlos por " + total + " del respaldo. Esta acción no se puede deshacer. ¿Continuar?"
+        : "Se importarán " + total + " solicitud(es). Los IDs existentes se actualizarán y los nuevos se agregarán. ¿Continuar?";
+    if (!confirm(pregunta)) return;
+
+    const btn = document.getElementById("btnImportarBackup");
+    const status = document.getElementById("backupStatus");
+    btn.disabled = true;
+    setEstadoSync("sync", "Restaurando respaldo…");
+    status.textContent = "Preparando importación…";
+    try {
+        if (modo === "replace") {
+            const { error: delError } = await supabaseClient.from("solicitudes").delete().not("id", "is", null);
+            if (delError) throw delError;
+        }
+        const filas = backupImportado.map(toDB);
+        for (let i = 0; i < filas.length; i += 100) {
+            status.textContent = "Importando " + Math.min(i + 100, filas.length) + " de " + filas.length + "…";
+            const { error } = await supabaseClient.from("solicitudes").upsert(filas.slice(i, i + 100), { onConflict: "id" });
+            if (error) throw error;
+        }
+        await cargarDesdeNube();
+        render();
+        if (busquedaActual.trim()) renderBuscadorResultados();
+        scheduleCiudadRender();
+        status.textContent = "Importación completada. Se procesaron " + total + " solicitud(es).";
+        backupImportado = null;
+        document.getElementById("archivoBackup").value = "";
+        alert("Respaldo importado correctamente. Registros procesados: " + total + ".");
+    } catch (err) {
+        console.error("Error importando respaldo:", err);
+        setEstadoSync("error", "Error al restaurar");
+        status.textContent = "La importación no se completó: " + (err.message || err) +
+            (modo === "replace" ? "\\nSi elegiste reemplazar, verifica la conexión y vuelve a importar el archivo de respaldo." : "");
+        alert("Error al importar el respaldo:\\n\\n" + (err.message || err));
+    } finally {
+        btn.disabled = !backupImportado;
+    }
 }
 
 /* =========================================================================
@@ -1580,6 +1786,7 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
         document.getElementById("buscadorResultados").classList.remove("visible");
         if (document.getElementById("modalExport").classList.contains("activo")) cerrarExportModal();
+        if (document.getElementById("modalBackup").classList.contains("activo")) cerrarBackupModal();
         cerrarModal();
     }
 });
