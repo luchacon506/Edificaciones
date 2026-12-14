@@ -4,4 +4,4 @@ const FIREBASE_CONFIG = {
     projectId: "PEGA_AQUI",
     appId: "PEGA_AQUI"
 };
-const EXIGIR_LOGIN = true;
+const EXIGIR_LOGIN = false;
