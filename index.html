@@ -616,18 +616,20 @@ footer { margin-top: auto; padding-bottom: calc(10px + env(safe-area-inset-botto
 
 <div class="overlay-carga" id="overlayCarga">Cargando datos desde la nube…</div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
 <script>
 /* =========================================================================
    CONFIG
    ========================================================================= */
-const SUPABASE_URL = "https://sqryyhbkgmjvkhgzduwf.supabase.co";
-const SUPABASE_KEY = "sb_publishable_OLPsAD1jyyvXKjpsiMKvig_gXTZxW4K";
-
-let supabaseClient = null;
+let db = null;
 try {
-    if (typeof supabase !== 'undefined') supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-} catch (e) { console.error("Error creando cliente Supabase:", e); }
+    firebase.initializeApp(FIREBASE_CONFIG);
+    db = firebase.firestore();
+} catch (e) { console.error("Error iniciando Firebase:", e); }
+const COLECCION = "solicitudes";
 
 const RESPONSABLES = ["Harrison Umaña", "Cinthya Meza", "Ricardo Chacón"];
 const MEDIOS = ["Oficio", "Correo", "Teams"];
@@ -877,10 +879,7 @@ async function importarRespaldoJSON() {
         alert("Primero selecciona un archivo JSON válido.");
         return;
     }
-    if (!supabaseClient) {
-        alert("No hay conexión con Supabase. No se puede importar el respaldo.");
-        return;
-    }
+    if (!hayConexion()) return;
     const modo = document.querySelector('input[name="modoBackup"]:checked')?.value || "merge";
     const total = backupImportado.length;
     const pregunta = modo === "replace"
@@ -894,15 +893,24 @@ async function importarRespaldoJSON() {
     setEstadoSync("sync", "Restaurando respaldo…");
     status.textContent = "Preparando importación…";
     try {
-        if (modo === "replace") {
-            const { error: delError } = await supabaseClient.from("solicitudes").delete().not("id", "is", null);
-            if (delError) throw delError;
-        }
+        const col = db.collection(COLECCION);
         const filas = backupImportado.map(toDB);
-        for (let i = 0; i < filas.length; i += 100) {
-            status.textContent = "Importando " + Math.min(i + 100, filas.length) + " de " + filas.length + "…";
-            const { error } = await supabaseClient.from("solicitudes").upsert(filas.slice(i, i + 100), { onConflict: "id" });
-            if (error) throw error;
+        /* Primero se escribe el respaldo; en "replace" se borra lo sobrante solo si todo se guardó */
+        for (let i = 0; i < filas.length; i += 400) {
+            status.textContent = "Importando " + Math.min(i + 400, filas.length) + " de " + filas.length + "…";
+            const lote = db.batch();
+            filas.slice(i, i + 400).forEach(f => lote.set(col.doc(String(f.id)), f));
+            await lote.commit();
+        }
+        if (modo === "replace") {
+            status.textContent = "Eliminando registros que no están en el respaldo…";
+            const conservar = new Set(filas.map(f => String(f.id)));
+            const sobran = (await col.get({ source: "server" })).docs.filter(d => !conservar.has(d.id));
+            for (let i = 0; i < sobran.length; i += 400) {
+                const lote = db.batch();
+                sobran.slice(i, i + 400).forEach(d => lote.delete(d.ref));
+                await lote.commit();
+            }
         }
         await cargarDesdeNube();
         render();
@@ -1100,51 +1108,32 @@ function exportarPDF(data) {
 }
 
 /* =========================================================================
-   SQL SUGERENCIAS / ESQUEMA
+   ERRORES Y ACCESO (FIREBASE)
    ========================================================================= */
-const SQL_SUGERENCIAS = {
-    urgente: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS urgente boolean DEFAULT false;",
-    reprogramada: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS reprogramada boolean DEFAULT false;",
-    fecha_reprogramada: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS fecha_reprogramada date;",
-    enlace: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS enlace text DEFAULT '';",
-    medio_solicitud: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS medio_solicitud text DEFAULT '';",
-    oficio_consecutivo: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS oficio_consecutivo text DEFAULT '';",
-    requiere_oficio_entrega: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS requiere_oficio_entrega boolean DEFAULT false;",
-    oficio_entrega: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS oficio_entrega text DEFAULT '';",
-    fecha_avance: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS fecha_avance date;",
-    titulo: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS titulo text DEFAULT '';",
-    historial_reprogramaciones: "ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS historial_reprogramaciones jsonb DEFAULT '[]'::jsonb;"
-};
-function mostrarErrorSupabase(error, accion) {
+function mostrarErrorNube(error, accion) {
     console.error("Error " + accion + ":", error);
-    let msg = "Error al " + accion + ":\n\n" + error.message;
-    const m = error.message.match(/could not find the '([^']+)' column/i);
-    if (m) {
-        const col = m[1];
-        msg += "\n\n⚠️ Falta la columna '" + col + "' en Supabase.\n\n";
-        if (SQL_SUGERENCIAS[col]) msg += "Ejecuta en SQL Editor de Supabase:\n\n" + SQL_SUGERENCIAS[col];
-        msg += "\n\nLuego ve a Settings → API → Reload schema.";
-    } else if (/violates row-level security/i.test(error.message)) {
-        msg += "\n\n⚠️ Problema de RLS.\n\nEjecuta:\nALTER TABLE solicitudes ENABLE ROW LEVEL SECURITY;\nCREATE POLICY \"allow_all\" ON solicitudes FOR ALL USING (true) WITH CHECK (true);";
-    } else if (/duplicate key/i.test(error.message)) {
-        msg += "\n\n⚠️ Ya existe una fila con ese ID. Recarga la página.";
-    }
+    let msg = "Error al " + accion + ":\n\n" + (error.message || error);
+    if (error.code === "permission-denied") msg += "\n\n⚠️ Las reglas de Firestore rechazaron la operación. Revisa Firestore → Reglas.";
+    if (error.code === "not-found") msg += "\n\n⚠️ El registro ya no existe. Recarga la página.";
     alert(msg);
 }
-async function verificarEsquema() {
-    if (!supabaseClient) return;
-    try {
-        const { error } = await supabaseClient.from("solicitudes")
-            .select("urgente,reprogramada,fecha_reprogramada,fecha_avance,titulo,historial_reprogramaciones").limit(1);
-        if (error && /could not find the '([^']+)' column/i.test(error.message)) {
-            const col = error.message.match(/could not find the '([^']+)' column/i)[1];
-            setTimeout(() => {
-                alert("⚠️ Falta la columna '" + col + "' en Supabase.\n\nEjecuta:\n" +
-                    (SQL_SUGERENCIAS[col] || "Revisa el esquema.") +
-                    "\n\nLuego Settings → API → Reload schema.");
-            }, 500);
-        }
-    } catch (e) { console.warn("Verificación de esquema falló:", e); }
+function hayConexion() {
+    if (!db) { alert("Firebase no disponible."); return false; }
+    if (!navigator.onLine) { alert("Sin conexión a internet. Intenta de nuevo."); return false; }
+    return true;
+}
+/* Solo se usa si EXIGIR_LOGIN = true en firebase-config.js */
+function esperarLogin() {
+    const capa = document.getElementById("overlayCarga");
+    return new Promise(resolve => {
+        firebase.auth().onAuthStateChanged(user => {
+            if (user) { capa.textContent = "Cargando datos desde la nube…"; resolve(); return; }
+            capa.innerHTML = '<button type="button" class="btn-azul">Entrar con Google</button>';
+            capa.firstChild.onclick = () => firebase.auth()
+                .signInWithPopup(new firebase.auth.GoogleAuthProvider())
+                .catch(e => alert("No se pudo iniciar sesión: " + e.message));
+        });
+    });
 }
 
 /* =========================================================================
@@ -1859,62 +1848,44 @@ function crearSolicitudVacia() {
 }
 
 /* =========================================================================
-   SUPABASE
+   FIRESTORE
    ========================================================================= */
 async function cargarDesdeNube() {
-    if (!supabaseClient) { setEstadoSync("error", "Supabase no disponible"); solicitudes = []; return; }
+    if (!db) { setEstadoSync("error", "Firebase no disponible"); solicitudes = []; return; }
     setEstadoSync("sync", "Sincronizando…");
     try {
-        const { data, error } = await supabaseClient.from("solicitudes").select("*").order("fecha_estimada", { ascending: true, nullsFirst: false });
-        if (error) throw error;
-        solicitudes = (data || []).map(fromDB);
+        const snap = await db.collection(COLECCION).get();
+        solicitudes = snap.docs.map(d => fromDB(d.data()))
+            /* fecha estimada ascendente, sin fecha al final */
+            .sort((a, b) => (a.fechaEstimada || "9999").localeCompare(b.fechaEstimada || "9999"));
         setEstadoSync("online", "En línea · " + solicitudes.length + " registros");
     } catch (e) {
-        console.error("Error cargando:", e);
         setEstadoSync("error", "Error de conexión");
-        alert("No se pudo conectar a Supabase:\n\n" + (e.message || e));
+        mostrarErrorNube(e, "cargar");
         solicitudes = [];
     }
 }
-async function insertarEnNube(sol) {
-    if (!supabaseClient) { alert("Supabase no disponible."); return false; }
-    /* NUEVO: si nace con avance > 0, registrar fecha de avance */
-    if (sol.avance > 0 && !sol.fechaAvance) sol.fechaAvance = hoyISO();
-    setEstadoSync("sync", "Guardando…");
+async function escribirEnNube(accion, estado, operacion) {
+    if (!hayConexion()) return false;
+    setEstadoSync("sync", estado);
     try {
-        const { data, error } = await supabaseClient.from("solicitudes").insert([toDB(sol)]).select();
-        if (error) { setEstadoSync("error", "Error al guardar"); mostrarErrorSupabase(error, "guardar"); return false; }
-        if (data && data[0]) Object.assign(sol, fromDB(data[0]));
+        await operacion(db.collection(COLECCION));
         setEstadoSync("online", "En línea");
         return true;
-    } catch (e) { setEstadoSync("error", "Error al guardar"); mostrarErrorSupabase(e, "guardar"); return false; }
+    } catch (e) { setEstadoSync("error", "Error al " + accion); mostrarErrorNube(e, accion); return false; }
+}
+async function insertarEnNube(sol) {
+    if (sol.avance > 0 && !sol.fechaAvance) sol.fechaAvance = hoyISO();
+    return escribirEnNube("guardar", "Guardando…", c => c.doc(String(sol.id)).set(toDB(sol)));
 }
 async function actualizarEnNube(sol) {
-    if (!supabaseClient) { alert("Supabase no disponible."); return false; }
-    /* NUEVO: detectar cambio de avance respecto al original */
     const orig = solicitudes.find(s => String(s.id) === String(sol.id));
-    if (orig && orig.avance !== sol.avance) {
-        sol.fechaAvance = sol.avance > 0 ? hoyISO() : "";
-    } else if (orig) {
-        sol.fechaAvance = orig.fechaAvance || "";
-    }
-    setEstadoSync("sync", "Guardando…");
-    try {
-        const { error } = await supabaseClient.from("solicitudes").update(toDB(sol)).eq("id", sol.id);
-        if (error) { setEstadoSync("error", "Error al guardar"); mostrarErrorSupabase(error, "guardar"); return false; }
-        setEstadoSync("online", "En línea");
-        return true;
-    } catch (e) { setEstadoSync("error", "Error al guardar"); mostrarErrorSupabase(e, "guardar"); return false; }
+    if (orig && orig.avance !== sol.avance) sol.fechaAvance = sol.avance > 0 ? hoyISO() : "";
+    else if (orig) sol.fechaAvance = orig.fechaAvance || "";
+    return escribirEnNube("guardar", "Guardando…", c => c.doc(String(sol.id)).update(toDB(sol)));
 }
 async function eliminarEnNube(id) {
-    if (!supabaseClient) { alert("Supabase no disponible."); return false; }
-    setEstadoSync("sync", "Eliminando…");
-    try {
-        const { error } = await supabaseClient.from("solicitudes").delete().eq("id", id);
-        if (error) { setEstadoSync("error", "Error al eliminar"); mostrarErrorSupabase(error, "eliminar"); return false; }
-        setEstadoSync("online", "En línea");
-        return true;
-    } catch (e) { setEstadoSync("error", "Error al eliminar"); mostrarErrorSupabase(e, "eliminar"); return false; }
+    return escribirEnNube("eliminar", "Eliminando…", c => c.doc(String(id)).delete());
 }
 
 /* =========================================================================
@@ -2544,7 +2515,7 @@ async function eliminarSolicitud() {
 async function init() {
     setupCiudadInteraction();
     actualizarChips();
-    await verificarEsquema();
+    if (EXIGIR_LOGIN && db) await esperarLogin();
     await cargarDesdeNube();
     cargando = false;
     document.getElementById("overlayCarga").classList.add("oculto");
